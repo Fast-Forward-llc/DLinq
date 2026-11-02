@@ -117,6 +117,8 @@ Each JSON property value can be one of:
 | `ew` | EndsWith — column must be `string`; translates to `string.EndsWith` |
 | `bt` | Between — uses `from`/`to` properties instead of `value`; produces `(x >= @from AND x <= @to)` |
 | `nbt` | Not between — uses `from`/`to`; produces `(x < @from OR x > @to)` |
+| `btx` | Between, exclusive upper bound — uses `from`/`to`; produces `(x >= @from AND x < @to)` |
+| `nbtx` | Inverse of `btx` — uses `from`/`to`; produces `(x < @from OR x >= @to)` |
 
 Using `~`, `sw`, or `ew` against a non-`string` column throws an `ArgumentException`.
 
@@ -132,6 +134,17 @@ Using `~`, `sw`, or `ew` against a non-`string` column throws an `ArgumentExcept
 - Reversed bounds (`from > to`) are passed through unchanged; no validation is performed.
 - Works with any column type supported by value coercion (numbers, dates, strings, GUIDs, etc.).
 - `bt`/`nbt` cannot be combined with `value`, and `from`/`to` must be scalars (not arrays or objects); otherwise an `ArgumentException` is thrown.
+
+#### Half-open ranges (`btx`) and their inverse (`nbtx`)
+`btx` includes the `from` bound but excludes the `to` bound, which is useful for date ranges.
+```
+{ "Age": { "op": "btx", "from": 18, "to": 65 } }
+// WHERE ("t1"."Age" >= @p0 AND "t1"."Age" < @p1)
+
+{ "Age": { "op": "nbtx", "from": 18, "to": 65 } }
+// WHERE ("t1"."Age" < @p0 OR "t1"."Age" >= @p1)
+```
+`btx`/`nbtx` follow the same rules as `bt`/`nbt` for open-ended bounds, reversed bounds, scalar-only `from`/`to`, and not allowing `value`.
 
 ### Combining filters
 All property filters within a single `JsonObject` are combined using `combineOperator` ("and" or "or", case-insensitive; default "and"). This only controls how the filters *within* that `JsonObject` are combined with each other — it is independent of how `AndWhere`/`OrWhere` append the resulting predicate to the query's existing chain.

@@ -3,8 +3,10 @@ using Microsoft.VisualStudio.TestPlatform.Utilities;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Dynamic;
+using System.Linq.Expressions;
 using System.Text.Json;
 using System.Xml.Linq;
+using static DLinqTests.SqlQueryTests_WithPostgresDialect;
 
 namespace DLinqTests
 {
@@ -39,6 +41,13 @@ namespace DLinqTests
             public int Id { get; set; }
             public int OwnerId { get; set; }
             public string Name { get; set; }
+        }
+        private class Pet_Projection
+        {
+            public int Id { get; set; }
+            public int OwnerId { get; set; }
+            [NotMapped]
+            public string PetName { get; set; }
         }
 
         [Table("Pet", Schema ="zz1")]
@@ -384,6 +393,42 @@ namespace DLinqTests
         }
 
         [TestMethod]
+        public void Where_JsonObject_PlainEquality_ToProjectionProperty()
+        {
+            var provider = GetProvider();
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["PetName"] = "Rover"
+            };
+            var query = new SqlQuery<Pet>(provider).Select(_ => new { Id = _.Id, OwnerId = _.OwnerId, PetName = _.Name });
+            query.Where(filter);
+            var (sql, parameters) = query.ToSql();
+            Console.WriteLine(sql);
+            Assert.IsTrue(sql.Contains("WHERE"));
+            Assert.AreEqual("SELECT [t1].[Id] AS [Id], [t1].[OwnerId] AS [OwnerId], [t1].[Name] AS [PetName] FROM [Pet] AS [t1]\r\nWHERE [t1].[Name] = @p0", sql);
+            var paramDict = (IDictionary<string, object>)parameters;
+            Assert.AreEqual("Rover", paramDict["p0"]);
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_PlainEquality_ToProjectionExpression()
+        {
+            var provider = GetProvider();
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["PetName"] = "Rover"
+            };
+            var query = new SqlQuery<Pet>(provider).Where(_ => _.OwnerId == 2).Select<Pet>(Pet_SelectFn);
+            query.AndWhere(filter);
+            var (sql, parameters) = query.ToSql();
+            Console.WriteLine(sql);
+            Assert.IsTrue(sql.Contains("WHERE"));
+            Assert.AreEqual("SELECT [t1].[Id] AS [Id], [t1].[OwnerId] AS [OwnerId], [t1].[Name] AS [PetName] FROM [Pet] AS [t1]\r\nWHERE [t1].[OwnerId] = @p0 AND [t1].[Name] = @p1", sql);
+            var paramDict = (IDictionary<string, object>)parameters;
+            Assert.AreEqual("Rover", paramDict["p1"]);
+        }
+
+        [TestMethod]
         public void Where_JsonObject_MultiplePropertiesCombinedWithAnd()
         {
             var provider = GetProvider();
@@ -547,6 +592,44 @@ namespace DLinqTests
             var (sql, _) = new SqlQuery<Person>(GetProvider()).Where(filter).ToSql();
             Console.WriteLine(sql);
             Assert.IsTrue(sql.Contains("[t1].[Age] < @p0 OR [t1].[Age] > @p1"));
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_BetweenExclusiveUpper_ProducesHalfOpenRange()
+        {
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "btx", ["from"] = 18, ["to"] = 65 }
+            };
+            var (sql, parameters) = new SqlQuery<Person>(GetProvider()).Where(filter).ToSql();
+            Assert.IsTrue(sql.Contains("[t1].[Age] >= @p0 AND [t1].[Age] < @p1"));
+            var paramDict = (IDictionary<string, object>)parameters;
+            Assert.AreEqual(18, paramDict["p0"]);
+            Assert.AreEqual(65, paramDict["p1"]);
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_NotBetweenExclusiveUpper_ProducesInverseRange()
+        {
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "nbtx", ["from"] = 18, ["to"] = 65 }
+            };
+            var (sql, _) = new SqlQuery<Person>(GetProvider()).Where(filter).ToSql();
+            Assert.IsTrue(sql.Contains("[t1].[Age] < @p0 OR [t1].[Age] >= @p1"));
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_BetweenExclusiveUpper_OpenEnded()
+        {
+            var toOnly = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "btx", ["to"] = 65 }
+            };
+            var (sql, _) = new SqlQuery<Person>(GetProvider()).Where(toOnly).ToSql();
+            Assert.IsTrue(sql.Contains("< @p0"));
+            Assert.IsFalse(sql.Contains("<="));
+            Assert.IsFalse(sql.Contains(">="));
         }
 
         private class Appointment
@@ -1886,6 +1969,13 @@ namespace DLinqTests
                 query.OrWhere(x => x.Name == name && x.Id > 3);
             }
         }
+
+        private Expression<Func<Pet, object>> Pet_SelectFn = (n) => new Pet_Projection()
+        {
+            Id = n.Id,
+            OwnerId = n.OwnerId,
+            PetName = n.Name
+        };
 
         private class Department
         {

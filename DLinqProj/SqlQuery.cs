@@ -220,8 +220,9 @@ namespace DLinq
         /// operator abbreviation in <c>op</c> applied against <c>value</c>. Supported operators: <c>eq</c>,
         /// <c>ne</c>, <c>gt</c>, <c>gte</c>, <c>lt</c>, <c>lte</c>, and <c>~</c> (LIKE/Contains). When
         /// <c>value</c> is a JSON array in this shape, <c>eq</c>/<c>ne</c> produce <c>IN</c>/<c>NOT IN</c>. Also supported:
-        /// <c>sw</c> (StartsWith), <c>ew</c> (EndsWith), and <c>bt</c>/<c>nbt</c> (between / not between), which use
-        /// <c>from</c> and <c>to</c> properties (either may be omitted for an open-ended range) instead of <c>value</c>.</item>
+        /// <c>sw</c> (StartsWith), <c>ew</c> (EndsWith), <c>bt</c>/<c>nbt</c> (between / not between), and
+        /// <c>btx</c>/<c>nbtx</c> (between with exclusive upper bound / its inverse), which use
+        /// <c>from</c> and <c>to</c> properties
         /// </list>
         /// All property filters are combined using <paramref name="combineOperator"/> ("and" or "or", case-insensitive).
         /// This method sets the base WHERE predicate (equivalent to calling <see cref="Where(LambdaExpression)"/>);
@@ -270,23 +271,36 @@ namespace DLinq
 
                 Type targetType;
                 string propertyName;
+                MemberExpression property;
                 try
                 {
                     (targetType, propertyName) = ResolveColumn(column);
+                    if (!paramsByType.TryGetValue(targetType, out var param))
+                    {
+                        param = Expression.Parameter(targetType, $"e{paramsByType.Count + 1}");
+                        paramsByType[targetType] = param;
+                    }
+                    property = Expression.PropertyOrField(param, propertyName);
                 }
                 catch (ArgumentException)
                 {
-                    if (ignoreInvalidColumns) continue;
-                    throw;
+                    // Fall back to a member of the Select projection type, mapped to its source column.
+                    var projected = TryResolveProjectionMember(column);
+                    if (projected == null)
+                    {
+                        if (ignoreInvalidColumns) continue;
+                        throw;
+                    }
+
+                    var (sourceParam, sourceMember) = projected.Value;
+                    if (!paramsByType.TryGetValue(sourceParam.Type, out var param))
+                    {
+                        param = Expression.Parameter(sourceParam.Type, $"e{paramsByType.Count + 1}");
+                        paramsByType[sourceParam.Type] = param;
+                    }
+                    property = (MemberExpression)new ParameterReplacer(sourceParam, param).Visit(sourceMember);
                 }
 
-                if (!paramsByType.TryGetValue(targetType, out var param))
-                {
-                    param = Expression.Parameter(targetType, $"e{paramsByType.Count + 1}");
-                    paramsByType[targetType] = param;
-                }
-
-                var property = Expression.PropertyOrField(param, propertyName);
                 var comparison = BuildJsonComparison(property, jsonValue, column);
 
                 combined = combined == null
@@ -314,6 +328,9 @@ namespace DLinq
 
                 if (op.Equals("bt", StringComparison.OrdinalIgnoreCase) || op.Equals("nbt", StringComparison.OrdinalIgnoreCase))
                     return BuildBetween(property, opObject, column, negate: op.Equals("nbt", StringComparison.OrdinalIgnoreCase));
+
+                if (op.Equals("btx", StringComparison.OrdinalIgnoreCase) || op.Equals("nbtx", StringComparison.OrdinalIgnoreCase))
+                    return BuildBetween(property, opObject, column, negate: op.Equals("nbtx", StringComparison.OrdinalIgnoreCase), exclusiveUpper: true);
 
                 opObject.TryGetPropertyValue("value", out var valueNode);
 
@@ -372,10 +389,10 @@ namespace DLinq
 
         // Builds a range comparison for the 'bt' (between) and 'nbt' (not between) operators.
         // bt:  (x >= from AND x <= to); nbt: (x < from OR x > to). A missing/null bound yields an open-ended range.
-        // Reversed bounds are passed through unchanged.
-        private static Expression BuildBetween(MemberExpression property, JsonObject opObject, string column, bool negate)
+        // Reversed bounds are passed through unchanged. 'btx'/'nbtx' use an exclusive upper bound (x >= from AND x < to) / its inverse.
+        private static Expression BuildBetween(MemberExpression property, JsonObject opObject, string column, bool negate, bool exclusiveUpper = false)
         {
-            var opName = negate ? "nbt" : "bt";
+            var opName = (negate ? "nbt" : "bt") + (exclusiveUpper ? "x" : string.Empty);
 
             if (opObject.ContainsKey("value"))
                 throw new ArgumentException($"Filter for column '{column}' using '{opName}' must use 'from' and 'to' properties and cannot specify 'value'.");
@@ -397,9 +414,12 @@ namespace DLinq
                     ? Expression.LessThan(property, CoerceConstant(fromNode, property.Type, column))
                     : Expression.GreaterThanOrEqual(property, CoerceConstant(fromNode, property.Type, column));
             if (toNode != null)
-                upper = negate
-                    ? Expression.GreaterThan(property, CoerceConstant(toNode, property.Type, column))
-                    : Expression.LessThanOrEqual(property, CoerceConstant(toNode, property.Type, column));
+                {
+                    var toConst = CoerceConstant(toNode, property.Type, column);
+                    upper = negate
+                        ? (exclusiveUpper ? Expression.GreaterThanOrEqual(property, toConst) : Expression.GreaterThan(property, toConst))
+                        : (exclusiveUpper ? Expression.LessThan(property, toConst) : Expression.LessThanOrEqual(property, toConst));
+                }
 
             if (lower == null) return upper!;
             if (upper == null) return lower;
@@ -523,6 +543,55 @@ namespace DLinq
 
                 return (targetType, column);
             }
+        }
+
+        // Maps a column naming a member of the Select projection type (e.g. "PetName" or "Pet_Projection.PetName")
+        // to the source member expression it is assigned from in the Select lambda (e.g. _.Name).
+        private (ParameterExpression param, MemberExpression member)? TryResolveProjectionMember(string column)
+        {
+            if (string.IsNullOrWhiteSpace(column)) return null;
+            if (this.selectNode.SelectExpr is not LambdaExpression lambda) return null;
+
+            var body = lambda.Body;
+            while (body is UnaryExpression u && (u.NodeType == ExpressionType.Convert || u.NodeType == ExpressionType.ConvertChecked))
+                body = u.Operand;
+
+            var memberName = column;
+            var dotIndex = column.IndexOf('.');
+            if (dotIndex >= 0)
+            {
+                if (!string.Equals(column.Substring(0, dotIndex), body.Type.Name, StringComparison.Ordinal)) return null;
+                memberName = column.Substring(dotIndex + 1);
+            }
+
+            Expression? source = null;
+            if (body is MemberInitExpression init)
+            {
+                source = init.Bindings.OfType<MemberAssignment>()
+                    .FirstOrDefault(b => b.Member.Name == memberName)?.Expression;
+            }
+            else if (body is NewExpression ne && ne.Members != null)
+            {
+                for (int i = 0; i < ne.Members.Count; i++)
+                {
+                    if (ne.Members[i].Name == memberName) { source = ne.Arguments[i]; break; }
+                }
+            }
+
+            while (source is UnaryExpression cu && (cu.NodeType == ExpressionType.Convert || cu.NodeType == ExpressionType.ConvertChecked))
+                source = cu.Operand;
+
+            if (source is MemberExpression me && me.Expression is ParameterExpression pe && lambda.Parameters.Contains(pe))
+                return (pe, me);
+            return null;
+        }
+
+        private sealed class ParameterReplacer : ExpressionVisitor
+        {
+            private readonly ParameterExpression _from;
+            private readonly ParameterExpression _to;
+            public ParameterReplacer(ParameterExpression from, ParameterExpression to) { _from = from; _to = to; }
+            protected override Expression VisitParameter(ParameterExpression node) => node == _from ? _to : node;
         }
 
         public SqlQuery<T> AndWhere(Expression<Func<T, bool>> predicate)

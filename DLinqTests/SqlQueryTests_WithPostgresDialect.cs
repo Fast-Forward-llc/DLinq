@@ -506,6 +506,44 @@ namespace DLinqTests
             Assert.IsTrue(sql.Contains("\"t1\".\"Age\" < @p0 OR \"t1\".\"Age\" > @p1"));
         }
 
+        [TestMethod]
+        public void Where_JsonObject_BetweenExclusiveUpper_ProducesHalfOpenRange()
+        {
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "btx", ["from"] = 18, ["to"] = 65 }
+            };
+            var (sql, parameters) = new SqlQuery<Person>(GetProvider()).Where(filter).ToSql();
+            Assert.IsTrue(sql.Contains("\"t1\".\"Age\" >= @p0 AND \"t1\".\"Age\" < @p1"));
+            var paramDict = (IDictionary<string, object>)parameters;
+            Assert.AreEqual(18, paramDict["p0"]);
+            Assert.AreEqual(65, paramDict["p1"]);
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_NotBetweenExclusiveUpper_ProducesInverseRange()
+        {
+            var filter = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "nbtx", ["from"] = 18, ["to"] = 65 }
+            };
+            var (sql, _) = new SqlQuery<Person>(GetProvider()).Where(filter).ToSql();
+            Assert.IsTrue(sql.Contains("\"t1\".\"Age\" < @p0 OR \"t1\".\"Age\" >= @p1"));
+        }
+
+        [TestMethod]
+        public void Where_JsonObject_BetweenExclusiveUpper_OpenEnded()
+        {
+            var toOnly = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Age"] = new System.Text.Json.Nodes.JsonObject { ["op"] = "btx", ["to"] = 65 }
+            };
+            var (sql, _) = new SqlQuery<Person>(GetProvider()).Where(toOnly).ToSql();
+            Assert.IsTrue(sql.Contains("< @p0"));
+            Assert.IsFalse(sql.Contains("<="));
+            Assert.IsFalse(sql.Contains(">="));
+        }
+
         private class Appointment
         {
             public int Id { get; set; }
