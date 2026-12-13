@@ -20,6 +20,9 @@ namespace DLinq
         string WhereClauseFromFragments(IEnumerable<string> clauseFragments, string logicalOperator = "AND");
         string IdentityValueExpression(string tableName, string columnName);
         string MapExpressionTypeToSqlOperator(ExpressionType expressionType);
+        string FormatStringConcatenation(IReadOnlyList<string> parts) =>
+            throw new NotSupportedException("String interpolation in projections is not supported by this dialect.");
+        string FormatStringLiteral(string value) => FormatValue(value);
 
         public IFormatProvider SqlFormatter { get; }
         public (string? Schema, string Table) ParseTableName(string tableName);

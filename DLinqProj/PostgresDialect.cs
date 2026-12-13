@@ -326,6 +326,9 @@ namespace DLinq
             return result.Trim('_');
         }
 
+        public string FormatStringConcatenation(IReadOnlyList<string> parts) =>
+            $"({string.Join(" || ", parts)})";
+
         public string MapExpressionTypeToSqlOperator(ExpressionType expressionType)
         {
             return expressionType switch

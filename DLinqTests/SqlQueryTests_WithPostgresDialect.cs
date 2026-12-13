@@ -103,6 +103,18 @@ namespace DLinqTests
             Assert.AreEqual("SELECT ((\"t1\".\"FirstName\" + @p0) + \"t1\".\"LastName\") AS \"FullName\", @p1 AS \"DepartmentId\" FROM \"Customer\" AS \"t1\"", sql);
         }
 
+        [TestMethod]
+        public void Select_All_Projection_WithExpression()
+        {
+            var provider = GetProvider();
+            var query = new SqlQuery<Customer>(provider).Select(c => new { FullName = $"{c.FirstName} {c.LastName}", DepartmentId = 7 });
+            var (sql, parameters) = query.ToSql();
+            Console.WriteLine($"{sql}\r\n{JsonSerializer.Serialize(parameters)}");
+            Assert.AreEqual("SELECT (COALESCE(\"t1\".\"FirstName\", '') || ' ' || COALESCE(\"t1\".\"LastName\", '')) AS \"FullName\", @p0 AS \"DepartmentId\" FROM \"Customer\" AS \"t1\"", sql);
+            var parameterValues = (IDictionary<string, object>)parameters;
+            Assert.AreEqual(1, parameterValues.Count);
+            Assert.AreEqual(7, parameterValues["p0"]);
+        }
 
         [TestMethod]
         public void Where()

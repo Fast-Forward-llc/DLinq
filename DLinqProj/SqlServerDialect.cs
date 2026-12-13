@@ -267,6 +267,11 @@ namespace DLinq
             return "SCOPE_IDENTITY()";
         }
 
+        public string FormatStringConcatenation(IReadOnlyList<string> parts) =>
+            $"({string.Join(" + ", parts)})";
+
+        public string FormatStringLiteral(string value) => "N" + FormatValue(value);
+
         public string MapExpressionTypeToSqlOperator(ExpressionType expressionType)
         {
             return expressionType switch

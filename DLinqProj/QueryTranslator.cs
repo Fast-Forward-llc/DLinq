@@ -1271,6 +1271,8 @@ namespace DLinq
                 return ParseMemberInitProjection(memberInit, context, parameters, entityParamNames);
             if (body is NewExpression newExpr)
                 return ParseNewExpressionProjection(newExpr, context, parameters, entityParamNames);
+            if (body is MethodCallExpression call && IsStringFormatCall(call))
+                return new List<Column> { new Column(null, "", ParseStringFormatProjection(call, context, parameters, entityParamNames), null, true) };
 
             return ParseFallbackProjection(body, context);
         }
@@ -1286,6 +1288,93 @@ namespace DLinq
 
             // Check if root is a parameter in our entity set
             return current is ParameterExpression param && entityParamNames.Contains(param.Name);
+        }
+
+        private static bool IsStringFormatCall(MethodCallExpression call) =>
+            call.Method.DeclaringType == typeof(string) && call.Method.Name == nameof(string.Format);
+
+        private static string ParseStringFormatProjection(MethodCallExpression call, TranslateContext context, List<object> parameters, HashSet<string> entityParamNames)
+        {
+            if (call.Arguments.Count < 2 || call.Arguments[0] is not ConstantExpression { Value: string format })
+                throw new NotSupportedException("String interpolation requires a constant format string without a format provider.");
+
+            var arguments = call.Arguments.Skip(1).ToList();
+            if (arguments.Count == 1 && arguments[0] is NewArrayExpression array)
+                arguments = array.Expressions.ToList();
+
+            var parts = new List<string>();
+            var literal = new System.Text.StringBuilder();
+            var argumentSql = new Dictionary<int, string>();
+
+            void FlushLiteral()
+            {
+                if (literal.Length == 0) return;
+                parts.Add(context.dialect.FormatStringLiteral(literal.ToString()));
+                literal.Clear();
+            }
+
+            for (int i = 0; i < format.Length; i++)
+            {
+                char ch = format[i];
+                if ((ch == '{' || ch == '}') && i + 1 < format.Length && format[i + 1] == ch)
+                {
+                    literal.Append(ch);
+                    i++;
+                }
+                else if (ch == '{')
+                {
+                    int end = format.IndexOf('}', i + 1);
+                    if (end < 0 || !int.TryParse(format.Substring(i + 1, end - i - 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index) || index >= arguments.Count)
+                        throw new NotSupportedException("String interpolation alignment, format specifiers, and invalid placeholders are not supported.");
+
+                    FlushLiteral();
+                    if (!argumentSql.TryGetValue(index, out var sql))
+                    {
+                        sql = ParseStringFormatArgument(arguments[index], context, parameters, entityParamNames);
+                        argumentSql.Add(index, sql);
+                    }
+                    parts.Add(sql);
+                    i = end;
+                }
+                else if (ch == '}')
+                {
+                    throw new NotSupportedException("Invalid string interpolation format string.");
+                }
+                else
+                {
+                    literal.Append(ch);
+                }
+            }
+
+            FlushLiteral();
+            if (parts.Count == 0)
+                return context.dialect.FormatStringLiteral(string.Empty);
+            return context.dialect.FormatStringConcatenation(parts);
+        }
+
+        private static string ParseStringFormatArgument(Expression argument, TranslateContext context, List<object> parameters, HashSet<string> entityParamNames)
+        {
+            while (argument is UnaryExpression unary && unary.NodeType == ExpressionType.Convert && unary.Type == typeof(object))
+                argument = unary.Operand;
+
+            if (argument is MemberExpression member && IsEntityMember(member, entityParamNames))
+            {
+                if (member.Type != typeof(string) || member.Expression is not ParameterExpression entity || !entityParamNames.Contains(entity.Name!))
+                    throw new NotSupportedException("String interpolation supports only direct string-valued entity members.");
+                var columnName = member.Member.GetCustomAttribute<ColumnAttribute>()?.Name ?? member.Member.Name;
+                var column = context.dialect.FormatColumn(columnName, GetAliasForEntity(entity.Type, context));
+                return $"COALESCE({column}, {context.dialect.FormatStringLiteral(string.Empty)})";
+            }
+
+            if (ExpressionContainsParameter(argument) || !TryGetValueFromExpression(argument, out var value))
+                throw new NotSupportedException($"String interpolation argument '{argument}' is not supported.");
+            if (value != null && value is not string)
+                throw new NotSupportedException("String interpolation supports only string-valued arguments.");
+            if (argument is ConstantExpression)
+                return context.dialect.FormatStringLiteral((string?)value ?? string.Empty);
+
+            parameters.Add(value!);
+            return $"COALESCE({context.dialect.ParameterPlaceholder(parameters.Count - 1)}, {context.dialect.FormatStringLiteral(string.Empty)})";
         }
 
         // Recursively translate BinaryExpression for projection, parameterizing constants and handling columns
@@ -1453,6 +1542,11 @@ namespace DLinq
                         var sqlExpr = ParseBinaryExpressionProjection(binaryExpr, context, parameters, entityParamNames);
                         columns.Add(new Column(null, "", sqlExpr, assignment.Member.Name, true));
                     }
+                    else if (assignment.Expression is MethodCallExpression call && IsStringFormatCall(call))
+                    {
+                        var sqlExpr = ParseStringFormatProjection(call, context, parameters, entityParamNames);
+                        columns.Add(new Column(null, "", sqlExpr, assignment.Member.Name, true));
+                    }
                     else if (TryGetValueFromExpression(assignment.Expression, out var constValue))
                     {
                         if (parameters != null)
@@ -1464,6 +1558,10 @@ namespace DLinq
                         {
                             columns.Add(ParseLiteralColumn(constValue, assignment.Member.Name));
                         }
+                    }
+                    else
+                    {
+                        throw new NotSupportedException($"Projection expression '{assignment.Expression}' is not supported.");
                     }
                 }
             }
@@ -1507,6 +1605,11 @@ namespace DLinq
                     var sqlExpr = ParseBinaryExpressionProjection(binaryExpr, context, parameters, entityParamNames);
                     columns.Add(new Column(null, "", sqlExpr, alias, true));
                 }
+                else if (arg is MethodCallExpression call && IsStringFormatCall(call))
+                {
+                    var sqlExpr = ParseStringFormatProjection(call, context, parameters, entityParamNames);
+                    columns.Add(new Column(null, "", sqlExpr, alias, true));
+                }
                 else if (TryGetValueFromExpression(arg, out var constValue))
                 {
                     if (parameters != null)
@@ -1518,6 +1621,10 @@ namespace DLinq
                     {
                         columns.Add(ParseLiteralColumn(constValue, alias));
                     }
+                }
+                else
+                {
+                    throw new NotSupportedException($"Projection expression '{arg}' is not supported.");
                 }
             }
             return columns;
