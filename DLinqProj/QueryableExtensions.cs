@@ -33,5 +33,26 @@ namespace DLinq
         {
             return (SqlQuery<T>)source;
         }
+
+        /// <summary>
+        /// Adds a keyset seek predicate to the query and returns the same query for chaining.
+        /// The query's ordering defines the cursor properties and sort directions.
+        /// </summary>
+        public static SqlQuery<T> AddSeekPredicate<T, TCursor>(this SqlQuery<T> query, TCursor cursor, bool forward = true)
+        {
+            new KeysetPagination().ApplyToQuery(query, cursor, forward);
+            return query;
+        }
+
+        /// <summary>
+        /// Reverses the query's sort directions and returns the same query for chaining.
+        /// For backward keyset paging, apply the seek predicate first and reverse the returned rows
+        /// to restore their original order.
+        /// </summary>
+        public static SqlQuery<T> ReverseSorting<T>(this SqlQuery<T> query)
+        {
+            new KeysetPagination().ReverseSorting(query);
+            return query;
+        }
     }
 }

@@ -24,6 +24,21 @@ var query = new SqlQuery<Person>(provider)
 - `OrderBy` also has an overload accepting `IEnumerable<OrderBy>` for dynamically building sort criteria from column name/direction pairs at runtime — see [Dynamic Sorting with OrderBy(IEnumerable&lt;OrderBy&gt;)](#dynamic-sorting-with-orderbyienumerableorderby).
 - All lambda parameters must be expressions (e.g., `Expression<Func<T, TResult>>`), not delegates.
 
+## SQL Generation
+To get the SQL and parameters for a query:
+```
+var (sql, parameters) = query.ToSql();
+```
+- `sql` is the generated SQL statement.
+- `parameters` is an object suitable for Dapper parameterization.
+
+Pass a `QueryOptions` instance to control schema resolution at generation time:
+```
+var options = new QueryOptions { Schema = "reporting" };
+var (sql, parameters) = query.ToSql(options);
+// Table references in sql use the "reporting" schema
+```
+
 ## Filtering with Where, AndWhere, and OrWhere
 `Where` sets the base WHERE predicate for the query. `AndWhere` and `OrWhere` append additional predicates, combining them with `AND` and `OR` respectively. Predicates are evaluated in declaration order, without implicit grouping — wrap compound expressions in a single lambda when precedence matters.
 
@@ -92,7 +107,8 @@ var query = new SqlQuery<Person>(provider)
 ```
 
 ## Join Syntax
-`SqlQuery<T>` supports several join syntaxes:
+`SqlQuery<T>` supports several join syntaxes:<br/>
+note: The `From` type is inferred and omitted from the `Join` type parameters, but when joining two non-`From` types both must be specified.
 
 ### 1. Predicate-based Join
 ```
@@ -126,20 +142,38 @@ var query3 = new SqlQuery<Person>(provider)
     .Select<Pet>(pt => new Pet { Name = pt.Name, Breed="Poodle" });
 ```
 
-## SQL Generation
-To get the SQL and parameters for a query:
-```
-var (sql, parameters) = query.ToSql();
-```
-- `sql` is the generated SQL statement.
-- `parameters` is an object suitable for Dapper parameterization.
+## Keyset Pagination
 
-Pass a `QueryOptions` instance to control schema resolution at generation time:
+Keyset pagination (also called seek pagination) fetches the next or previous page using the ordered values of a cursor row (not an actual Sql Cursor, a point in an ordered resultset), rather than skipping a number of rows with `Skip`. It can avoid the cost of large offsets and is less susceptible to rows shifting between pages when earlier rows are inserted or deleted.
+This approach is common for APIs that return large result sets in pages, such as REST endpoints or infinite scroll interfaces. It allows the client to request the next page of results by providing the Key of a row as the reference point, a page of rows after (or before) the Key are returned.
+
+Use `AddSeekPredicate` after ordering to add a seek predicate based on the last row of the previous page. Include a unique tie-breaker in the ordering so page boundaries are stable:
+
+```csharp
+var query = new SqlQuery<Person>(provider)
+    .OrderBy(x => x.Name)
+    .ThenBy(x => x.Id)
+    .AddSeekPredicate(new { Name = lastPerson.Name, Id = lastPerson.Id })
+    .Take(10);
 ```
-var options = new QueryOptions { Schema = "reporting" };
-var (sql, parameters) = query.ToSql(options);
-// Table references in sql use the "reporting" schema
+
+The cursor must have a public property for each ordered member. `AddSeekPredicate` modifies and returns the same query; a null cursor or an unordered query adds no predicate. It seeks forward by default.
+
+To fetch the previous page, use the first row of the current page as the cursor. Apply the backward seek before reversing the sorting, so the predicate uses the original sort directions:
+
+```csharp
+var previousQuery = new SqlQuery<Person>(provider)
+    .OrderBy(x => x.Name)
+    .ThenBy(x => x.Id)
+    .AddSeekPredicate(new { Name = firstPerson.Name, Id = firstPerson.Id }, forward: false)
+    .ReverseSorting()
+    .Take(10);
+
+var previousPage = dlinq.Query<Person>(previousQuery).ToList();
+previousPage.Reverse();
 ```
+
+`ReverseSorting` changes the sort directions on the same query and returns it for chaining. **The caller must reverse the returned rows** after fetching a backward page to restore the original order. Applying `ReverseSorting` again restores the query's original sort directions.
 
 ## Dynamic Predicate Generation
 `SqlQuery<T>` supports building WHERE/JOIN predicates dynamically at runtime via `BuildPredicate()` (from strongly-typed `FilterCriteria` objects) and `BuildJsonPredicate()` (from a `JsonObject`, backing the `Where`/`AndWhere`/`OrWhere` `JsonObject` overloads).
