@@ -329,6 +329,8 @@ namespace DLinq
         public string FormatStringConcatenation(IReadOnlyList<string> parts) =>
             $"({string.Join(" || ", parts)})";
 
+        public string FormatStringConversion(string expression) => $"CONCAT('', {expression})";
+
         public string MapExpressionTypeToSqlOperator(ExpressionType expressionType)
         {
             return expressionType switch

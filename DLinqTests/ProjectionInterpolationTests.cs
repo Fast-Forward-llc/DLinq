@@ -11,7 +11,11 @@ public class ProjectionInterpolationTests
         [Column("first_name")]
         public string? FirstName { get; set; }
         public string? LastName { get; set; }
+        [Column("customer_id")]
         public int Id { get; set; }
+        public decimal? Balance { get; set; }
+        public DateTime Created { get; set; }
+        public bool Active { get; set; }
     }
 
     private class Result
@@ -103,11 +107,80 @@ public class ProjectionInterpolationTests
     }
 
     [TestMethod]
-    public void Interpolation_WithNonStringColumn_IsRejected()
+    public void Interpolation_Postgres_ConvertsMixedAndNullableColumns()
     {
         var query = new SqlQuery<Customer>(new QueryProvider(new PostgresDialect()))
+            .Select(c => new { Value = $"{c.FirstName}: {c.Id}, {c.Balance}, {c.Created}, {c.Active}" });
+
+        var (sql, parameters) = query.ToSql();
+
+        Assert.AreEqual("SELECT (COALESCE(\"t1\".\"first_name\", '') || ': ' || CONCAT('', \"t1\".\"customer_id\") || ', ' || CONCAT('', \"t1\".\"Balance\") || ', ' || CONCAT('', \"t1\".\"Created\") || ', ' || CONCAT('', \"t1\".\"Active\")) AS \"Value\" FROM \"Customer\" AS \"t1\"", sql);
+        Assert.AreEqual(0, ((IDictionary<string, object?>)parameters).Count);
+    }
+
+    [TestMethod]
+    public void Interpolation_SqlServer_ConvertsColumnsInMemberInitializer()
+    {
+        var query = new SqlQuery<Customer>(new QueryProvider(new SqlServerDialect()))
+            .Select(c => new Result { FullName = $"{c.Id}: {c.Balance}" });
+
+        var (sql, _) = query.ToSql();
+
+        Assert.AreEqual("SELECT (CONCAT(N'', [t1].[customer_id]) + N': ' + CONCAT(N'', [t1].[Balance])) AS [FullName] FROM [Customer] AS [t1]", sql);
+    }
+
+    [TestMethod]
+    public void Interpolation_ConvertsAndParameterizesCapturedNonStringValues()
+    {
+        int number = 42;
+        int? missing = null;
+        var query = new SqlQuery<Customer>(new QueryProvider(new PostgresDialect()))
+            .Select(c => new { Value = $"{number}/{missing}/{c.Id}", DepartmentId = 7 });
+
+        var (sql, parameters) = query.ToSql();
+
+        Assert.AreEqual("SELECT (CONCAT('', @p0) || '/' || '' || '/' || CONCAT('', \"t1\".\"customer_id\")) AS \"Value\", @p1 AS \"DepartmentId\" FROM \"Customer\" AS \"t1\"", sql);
+        var values = (IDictionary<string, object?>)parameters;
+        Assert.AreEqual(2, values.Count);
+        Assert.AreEqual(42, values["p0"]);
+        Assert.AreEqual(7, values["p1"]);
+    }
+
+    [TestMethod]
+    public void Interpolation_CapturedNullableValue_IsReevaluated()
+    {
+        int? number = null;
+        var query = new SqlQuery<Customer>(new QueryProvider(new PostgresDialect()))
+            .Select(c => $"{number}/{c.Id}");
+
+        var (nullSql, nullParameters) = query.ToSql();
+        number = 42;
+        var (valueSql, valueParameters) = query.ToSql();
+
+        Assert.AreEqual("SELECT ('' || '/' || CONCAT('', \"t1\".\"customer_id\")) FROM \"Customer\" AS \"t1\"", nullSql);
+        Assert.AreEqual(0, ((IDictionary<string, object?>)nullParameters).Count);
+        Assert.AreEqual("SELECT (CONCAT('', @p0) || '/' || CONCAT('', \"t1\".\"customer_id\")) FROM \"Customer\" AS \"t1\"", valueSql);
+        Assert.AreEqual(42, ((IDictionary<string, object?>)valueParameters)["p0"]);
+    }
+
+    [TestMethod]
+    public void Interpolation_UnsupportedDialect_Throws()
+    {
+        var query = new SqlQuery<Customer>(new QueryProvider(new DummyDialect()))
             .Select(c => new { Value = $"{c.Id}" });
 
-        Assert.ThrowsExactly<NotSupportedException>(() => query.ToSql());
+        var exception = Assert.ThrowsExactly<NotSupportedException>(() => query.ToSql());
+        StringAssert.Contains(exception.Message, "Non-string interpolation");
+    }
+
+    [TestMethod]
+    public void Interpolation_ScalarNonStringColumn_IsTranslated()
+    {
+        var query = new SqlQuery<Customer>(new QueryProvider(new SqlServerDialect()))
+            .Select(c => $"{c.Id}");
+
+        var (sql, _) = query.ToSql();
+
+        Assert.AreEqual("SELECT (CONCAT(N'', [t1].[customer_id])) FROM [Customer] AS [t1]", sql);
     }
 }

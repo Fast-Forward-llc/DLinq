@@ -23,6 +23,8 @@ namespace DLinq
         string FormatStringConcatenation(IReadOnlyList<string> parts) =>
             throw new NotSupportedException("String interpolation in projections is not supported by this dialect.");
         string FormatStringLiteral(string value) => FormatValue(value);
+        string FormatStringConversion(string expression) =>
+            throw new NotSupportedException("Non-string interpolation in projections is not supported by this dialect.");
 
         public IFormatProvider SqlFormatter { get; }
         public (string? Schema, string Table) ParseTableName(string tableName);

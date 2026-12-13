@@ -1359,22 +1359,26 @@ namespace DLinq
 
             if (argument is MemberExpression member && IsEntityMember(member, entityParamNames))
             {
-                if (member.Type != typeof(string) || member.Expression is not ParameterExpression entity || !entityParamNames.Contains(entity.Name!))
-                    throw new NotSupportedException("String interpolation supports only direct string-valued entity members.");
+                if (member.Expression is not ParameterExpression entity || !entityParamNames.Contains(entity.Name!))
+                    throw new NotSupportedException("String interpolation supports only direct entity members.");
                 var columnName = member.Member.GetCustomAttribute<ColumnAttribute>()?.Name ?? member.Member.Name;
                 var column = context.dialect.FormatColumn(columnName, GetAliasForEntity(entity.Type, context));
-                return $"COALESCE({column}, {context.dialect.FormatStringLiteral(string.Empty)})";
+                return member.Type == typeof(string)
+                    ? $"COALESCE({column}, {context.dialect.FormatStringLiteral(string.Empty)})"
+                    : context.dialect.FormatStringConversion(column);
             }
 
             if (ExpressionContainsParameter(argument) || !TryGetValueFromExpression(argument, out var value))
                 throw new NotSupportedException($"String interpolation argument '{argument}' is not supported.");
-            if (value != null && value is not string)
-                throw new NotSupportedException("String interpolation supports only string-valued arguments.");
-            if (argument is ConstantExpression)
+            if ((argument is ConstantExpression && (value == null || value is string)) ||
+                (value == null && argument.Type != typeof(string)))
                 return context.dialect.FormatStringLiteral((string?)value ?? string.Empty);
 
             parameters.Add(value!);
-            return $"COALESCE({context.dialect.ParameterPlaceholder(parameters.Count - 1)}, {context.dialect.FormatStringLiteral(string.Empty)})";
+            var placeholder = context.dialect.ParameterPlaceholder(parameters.Count - 1);
+            return argument.Type == typeof(string) || value is string
+                ? $"COALESCE({placeholder}, {context.dialect.FormatStringLiteral(string.Empty)})"
+                : context.dialect.FormatStringConversion(placeholder);
         }
 
         // Recursively translate BinaryExpression for projection, parameterizing constants and handling columns

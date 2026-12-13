@@ -65,7 +65,7 @@ using (var tx = dlinq.BeginTransaction())
 ```
 
 ## Projection interpolation
-String interpolation in `Select` projections supports string-valued entity columns, string literals, and captured string values with the PostgreSQL and SQL Server dialects. Null values become empty strings. Alignment, format specifiers, and non-string values are not supported. Custom dialects can implement `ISqlDialect.FormatStringConcatenation` to enable this translation.
+String interpolation in `Select` projections supports direct entity columns, string literals, and captured values with the PostgreSQL and SQL Server dialects. Non-string values use the database's implicit conversion to text, so their representation can differ from .NET and depend on database settings. Null values become empty strings. Alignment and format specifiers are not supported. Custom dialects can implement `ISqlDialect.FormatStringConcatenation` and `ISqlDialect.FormatStringConversion` to enable this translation.
 
 ## Getting Started
 - See [DLinqConnection.md](./DLinqProj/DLinqConnection.md), [SqlQuery.md](./DLinqProj/SqlQuery.md), and [DataAnnotations.md](./DataAnnotations.md) for API documentation and advanced usage.

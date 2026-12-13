@@ -272,6 +272,8 @@ namespace DLinq
 
         public string FormatStringLiteral(string value) => "N" + FormatValue(value);
 
+        public string FormatStringConversion(string expression) => $"CONCAT(N'', {expression})";
+
         public string MapExpressionTypeToSqlOperator(ExpressionType expressionType)
         {
             return expressionType switch
